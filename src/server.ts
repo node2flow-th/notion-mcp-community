@@ -26,8 +26,10 @@ export function handleToolCall(
       return client.createPage(args as any);
     case 'notion_get_page':
       return client.getPage(args.page_id as string);
-    case 'notion_update_page':
-      return client.updatePage(args.page_id as string, args as any);
+    case 'notion_update_page': {
+      const { page_id, ...updateParams } = args;
+      return client.updatePage(page_id as string, updateParams);
+    }
     case 'notion_move_page':
       return client.movePage(args.page_id as string, args.new_parent as Record<string, unknown>);
     case 'notion_get_page_property':
