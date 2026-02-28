@@ -3,7 +3,7 @@
  */
 
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { NotionClient } from './client.js';
 import { TOOLS } from './tools.js';
 
@@ -110,46 +110,62 @@ export function createServer(config?: NotionMcpConfig) {
 
   let client: NotionClient | null = null;
 
-  // ========== Register Tools ==========
-  for (const tool of TOOLS) {
-    (server as any).registerTool(
-      tool.name,
-      {
-        description: tool.description,
-        inputSchema: tool.inputSchema,
-        annotations: tool.annotations,
-      },
-      async (args: Record<string, unknown>) => {
-        const apiKey =
-          config?.apiKey ||
-          (args as Record<string, unknown>).NOTION_API_KEY as string;
+  // ========== Register Tools via low-level Server ==========
+  // Bypass McpServer's Zod-based registerTool() to avoid the
+  // "v3Schema.safeParseAsync is not a function" error that occurs
+  // when raw JSON Schema objects are passed instead of Zod schemas.
+  const innerServer = (server as any).server;
 
-        if (!apiKey) {
-          return {
-            content: [{ type: 'text' as const, text: 'Error: NOTION_API_KEY is required' }],
-            isError: true,
-          };
-        }
+  // Handle tools/list — return raw JSON Schema definitions directly
+  innerServer.setRequestHandler(ListToolsRequestSchema, () => ({
+    tools: TOOLS.map(tool => ({
+      name: tool.name,
+      description: tool.description,
+      inputSchema: tool.inputSchema,
+      annotations: tool.annotations,
+    })),
+  }));
 
-        if (!client || config?.apiKey !== apiKey) {
-          client = new NotionClient({ apiKey });
-        }
+  // Handle tools/call — dispatch to the NotionClient without Zod validation
+  innerServer.setRequestHandler(CallToolRequestSchema, async (request: any) => {
+    const { name: toolName, arguments: args = {} } = request.params;
 
-        try {
-          const result = await handleToolCall(tool.name, args, client);
-          return {
-            content: [{ type: 'text' as const, text: JSON.stringify(result, null, 2) }],
-            isError: false,
-          };
-        } catch (error) {
-          return {
-            content: [{ type: 'text' as const, text: `Error: ${error instanceof Error ? error.message : String(error)}` }],
-            isError: true,
-          };
-        }
-      }
-    );
-  }
+    const tool = TOOLS.find(t => t.name === toolName);
+    if (!tool) {
+      return {
+        content: [{ type: 'text' as const, text: `Error: Unknown tool: ${toolName}` }],
+        isError: true,
+      };
+    }
+
+    const apiKey =
+      config?.apiKey ||
+      (args as Record<string, unknown>).NOTION_API_KEY as string;
+
+    if (!apiKey) {
+      return {
+        content: [{ type: 'text' as const, text: 'Error: NOTION_API_KEY is required' }],
+        isError: true,
+      };
+    }
+
+    if (!client || config?.apiKey !== apiKey) {
+      client = new NotionClient({ apiKey });
+    }
+
+    try {
+      const result = await handleToolCall(toolName, args as Record<string, unknown>, client);
+      return {
+        content: [{ type: 'text' as const, text: JSON.stringify(result, null, 2) }],
+        isError: false,
+      };
+    } catch (error) {
+      return {
+        content: [{ type: 'text' as const, text: `Error: ${error instanceof Error ? error.message : String(error)}` }],
+        isError: true,
+      };
+    }
+  });
 
   // ========== Register Prompts ==========
   server.prompt(
@@ -234,17 +250,6 @@ export function createServer(config?: NotionMcpConfig) {
       }],
     })
   );
-
-  // Override tools/list handler to return raw JSON Schema with property descriptions.
-  // McpServer's Zod processing strips raw JSON Schema properties, returning empty schemas.
-  (server as any).server.setRequestHandler(ListToolsRequestSchema, () => ({
-    tools: TOOLS.map(tool => ({
-      name: tool.name,
-      description: tool.description,
-      inputSchema: tool.inputSchema,
-      annotations: tool.annotations,
-    })),
-  }));
 
   return server;
 }
